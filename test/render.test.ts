@@ -16,6 +16,21 @@ describe('renderMarkdown', () => {
     expect(html).toMatch(/<code[^>]*data-line-start="3" data-line-end="6"/);
   });
 
+  test('adds source lines to each line of a code block', () => {
+    const lines = (html: string) =>
+      [...html.matchAll(/<span data-line-start="(\d+)" data-line-end="(\d+)">([^<]*)<\/span>/g)]
+        .map(m => [Number(m[1]), Number(m[2]), m[3]]);
+    // The first line takes the opening fence, the last line the closing one.
+    expect(lines(renderMarkdown('text\n\n```c\na < b\n\nc\n```\n'))).toEqual([
+      [3, 5, 'a &lt; b\n'], [5, 6, '\n'], [6, 8, 'c\n'],
+    ]);
+    // A fence without its closing line ends with the file.
+    expect(lines(renderMarkdown('```\na\nb\n'))).toEqual([[1, 3, 'a\n'], [3, 4, 'b\n']]);
+    expect(lines(renderMarkdown('    a\n    b\n'))).toEqual([[1, 2, 'a\n'], [2, 3, 'b\n']]);
+    expect(renderMarkdown('```\n```\n')).toContain('<code data-line-start="1" data-line-end="3"></code>');
+    expect(renderMarkdown('```mermaid\ngraph TD\n```\n')).not.toContain('<span');
+  });
+
   test('shows raw HTML as text', () => {
     const html = renderMarkdown('<script>alert(1)</script>\n');
     expect(html).not.toContain('<script>');

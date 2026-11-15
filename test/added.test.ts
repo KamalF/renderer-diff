@@ -51,6 +51,19 @@ describe('markAdded', () => {
     expect(marked(await renderAsciidoc('|===\n| a | b\n| 1 | 2\n| 3 | 4\n|===\n'), [4])).toEqual(['tr:3']);
   });
 
+  test('marks the added lines of a code block only', () => {
+    const fence = renderMarkdown('```c\nint a;\nint b;\nint c;\n```\n');
+    expect(marked(fence, [3])).toEqual(['span:int b;']);
+    // A fence line colors the first or the last line of the block.
+    expect(marked(fence, [1])).toEqual(['span:int a;']);
+    expect(marked(fence, [5])).toEqual(['span:int c;']);
+    expect(marked(renderMarkdown('    int a;\n\n    int c;\n'), [2])).toEqual(['span:']);
+  });
+
+  test('marks a Mermaid fence as one block', () => {
+    expect(marked(renderMarkdown('```mermaid\ngraph TD\nA --> B\n```\n'), [3])).toEqual(['code:graph TD']);
+  });
+
   test('marks the title of an outer block for its own lines', () => {
     const html = '<div data-line-start="1" data-line-end="5"><h2>Title</h2>' +
       '<div data-line-start="3" data-line-end="5"><p>text</p></div></div>';

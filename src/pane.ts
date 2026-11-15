@@ -137,6 +137,9 @@ export class RendererDiffPane extends LitElement {
     pre code {
       padding: 0;
     }
+    pre span[data-line-start] {
+      display: block;
+    }
     blockquote {
       margin-left: 0;
       padding-left: var(--spacing-l, 12px);

@@ -1,4 +1,4 @@
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, {type Token} from 'markdown-it';
 
 // html: false shows raw HTML as text, so that a reviewed file cannot inject
 // scripts into the Gerrit page.
@@ -21,6 +21,45 @@ md.core.ruler.push('source_lines', state => {
     }
   }
 });
+
+// Each line of a code block is a block of its own, so that an added line
+// colors only its line, not the whole block. The first line takes the
+// opening fence too, and the last line the closing fence. The pane shows
+// each line as a block element. The newline stays in the element, so that
+// a copy gives the same text as a plain code block.
+function codeLines(token: Token, first: number): string {
+  if (!token.content) return '';
+  const [start, end] = token.map!;
+  const lines = token.content.replace(/\n$/, '').split('\n');
+  return lines
+    .map((text, i) => {
+      const lineStart = i === 0 ? start + 1 : first + i;
+      const lineEnd = i === lines.length - 1 ? end + 1 : first + i + 1;
+      return `<span data-line-start="${lineStart}" data-line-end="${lineEnd}">` +
+        `${md.utils.escapeHtml(text)}\n</span>`;
+    })
+    .join('');
+}
+
+// The default rule adds the language class, and takes the HTML of the
+// content from the highlight option. A Mermaid fence keeps one range: its
+// diagram replaces the code block and copies the line attributes and the
+// green mark of the code element (see renderDiagrams).
+const defaultFence = md.renderer.rules.fence!;
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const token = tokens[idx];
+  if (token.info.trim().split(/\s+/)[0] === 'mermaid') {
+    return defaultFence(tokens, idx, options, env, self);
+  }
+  const highlight = () => codeLines(token, token.map![0] + 2);
+  return defaultFence(tokens, idx, {...options, highlight}, env, self);
+};
+
+md.renderer.rules.code_block = (tokens, idx, _options, _env, self) => {
+  const token = tokens[idx];
+  const code = codeLines(token, token.map![0] + 1);
+  return `<pre${self.renderAttrs(token)}><code>${code}</code></pre>\n`;
+};
 
 // Give each heading an id, as GitHub does, so that a link to "#heading"
 // in the file jumps to it.

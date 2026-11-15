@@ -84,6 +84,14 @@ Markdown:
 - A tight list hides the paragraph of each item, and its line attributes
   with it. The plugin shows it, with the class `tight` (no margin), so that
   the text of an item is a block of its own.
+- Each line of a code block (fenced or indented) is a `<span>` with its
+  own line attributes, shown as a block. The first line also takes the
+  opening fence, and the last line takes the closing fence. The newline
+  stays in the span, so that a copy gives the same text as a plain code
+  block.
+- A Mermaid fence keeps one range for the whole block. Its diagram
+  replaces the code block and copies the line attributes of the `<code>`
+  element.
 
 AsciiDoc:
 
@@ -166,8 +174,9 @@ line (attribute `data-added`, which the AsciiDoc sanitizer removes from
 file content, so that a file cannot fake it). The `content` param (the diff
 data) gives these lines: the `b` lines of each chunk, except in a `common`
 chunk, which differs only in ignored whitespace. Only the innermost blocks
-get the color, so that one added line does not color a whole section or
-table (a table row is a block, in Markdown and in AsciiDoc). For
+get the color, so that one added line does not color a whole section,
+table or code block. A table row is a block, in Markdown and in AsciiDoc.
+A line of a Markdown code block is a block too. For
 an outer block, its own lines before its first inner block (an AsciiDoc
 section title) color its first element. The colors update when the base
 patchset changes.

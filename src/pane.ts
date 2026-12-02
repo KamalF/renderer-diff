@@ -8,10 +8,7 @@ import {renderDiagrams} from './mermaid';
 import {isRenderedPath, renderFile} from './render';
 import {addedLines, markAdded} from './added';
 import {Block, lineAtY, lineToOffset, offsetToLine, Rows, yOfLine} from './sync';
-
-// Limits of the pane width, as a fraction of the window width.
-const MIN_WIDTH = 0.3;
-const MAX_WIDTH = 0.5;
+import {clampChosen, loadChosen, paneWidth, saveChosen} from './width';
 
 // Gerrit 3.10 puts the sidebar on the left. These rules, added to the shadow
 // root of gr-diff-view while the pane is open, move it to the right. Gerrit
@@ -99,6 +96,16 @@ export class RendererDiffPane extends LitElement {
   // Observe the table to follow a change of view mode or of preference.
   private readonly resizeObserver = new ResizeObserver(this.onWindowResize);
   private observedTable?: Element;
+  // The width fraction that the reviewer chose with the grip, if any.
+  private chosen?: number;
+  // The pointer position and the pane width at the start of a drag.
+  private drag?: {x: number; width: number};
+  // The grip covers the height of the pane element. Make the element at least
+  // as high as the scroll container, so that the grip covers the whole edge
+  // of a short file.
+  private readonly scrollerObserver = new ResizeObserver(() => {
+    this.style.minHeight = `${this.scroller?.clientHeight ?? 0}px`;
+  });
   private readonly rightSideStyle = Object.assign(
     document.createElement('style'),
     {textContent: RIGHT_SIDE_CSS}
@@ -108,13 +115,27 @@ export class RendererDiffPane extends LitElement {
     :host {
       display: block;
       /* Clip the content to the pane. Without this, an element with
-         position: fixed in a file could cover the Gerrit page. */
+         position: fixed in a file could cover the Gerrit page. This also
+         makes the host the containing block of the grip. */
       contain: paint;
       padding: 0 var(--spacing-xl, 16px);
       color: var(--primary-text-color);
       font-family: var(--font-family, sans-serif);
       line-height: 1.5;
       overflow-wrap: break-word;
+    }
+    .grip {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 6px;
+      cursor: col-resize;
+      touch-action: none;
+    }
+    .grip:hover,
+    :host([resizing]) .grip {
+      background: var(--border-color);
     }
     .message {
       color: var(--deemphasized-text-color);
@@ -197,6 +218,8 @@ export class RendererDiffPane extends LitElement {
     this.view?.shadowRoot?.append(this.rightSideStyle);
     this.scroller = this.closest<HTMLElement>('.sidebarContents') ?? undefined;
     this.scroller?.addEventListener('scroll', this.onPaneScroll);
+    if (this.scroller) this.scrollerObserver.observe(this.scroller);
+    this.chosen = loadChosen();
     window.addEventListener('scroll', this.onWindowScroll);
     window.addEventListener('resize', this.onWindowResize);
     window.addEventListener('click', this.onWindowClick);
@@ -209,6 +232,7 @@ export class RendererDiffPane extends LitElement {
     window.removeEventListener('click', this.onWindowClick);
     this.resizeObserver.disconnect();
     this.contentObserver.disconnect();
+    this.scrollerObserver.disconnect();
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.view?.style.removeProperty('--sidebar-width');
     if (this.scroller) this.scroller.hidden = false;
@@ -234,6 +258,18 @@ export class RendererDiffPane extends LitElement {
 
   override render() {
     if (!isRenderedPath(this.path)) return nothing;
+    return html`<div
+        class="grip"
+        title="Drag to resize. Double-click for the automatic width."
+        @pointerdown=${this.onGripDown}
+        @pointermove=${this.onGripMove}
+        @lostpointercapture=${this.onGripUp}
+        @dblclick=${this.onGripDoubleClick}
+      ></div>
+      ${this.renderContent()}`;
+  }
+
+  private renderContent() {
     if (this.message) return html`<div class="message">${this.message}</div>`;
     if (this.rendered === undefined) {
       return html`<div class="message">Loading…</div>`;
@@ -251,7 +287,10 @@ export class RendererDiffPane extends LitElement {
       : undefined;
   }
 
-  /** Gives the pane the width that the diff leaves free, within limits. */
+  /**
+   * Gives the pane the width that the reviewer chose, or else the width that
+   * the diff leaves free, within limits.
+   */
   private updateWidth() {
     const view = this.view;
     if (!view) return;
@@ -275,13 +314,53 @@ export class RendererDiffPane extends LitElement {
     const free =
       table && !table.classList.contains('responsive')
         ? viewport - table.getBoundingClientRect().width
-        : viewport * MAX_WIDTH;
-    const width = Math.min(
-      viewport * MAX_WIDTH,
-      Math.max(viewport * MIN_WIDTH, free)
-    );
-    view.style.setProperty('--sidebar-width', `${Math.floor(width)}px`);
+        : undefined;
+    const width = paneWidth(viewport, free, this.chosen);
+    view.style.setProperty('--sidebar-width', `${width}px`);
   }
+
+  // The pointer capture sends the next pointer events to the grip, also when
+  // the pointer leaves it. The capture ends on pointerup and pointercancel.
+  private readonly onGripDown = (event: PointerEvent) => {
+    const view = this.view;
+    if (event.button !== 0 || !view) return;
+    // Do not select text while dragging.
+    event.preventDefault();
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    this.drag = {
+      x: event.clientX,
+      width: parseFloat(view.style.getPropertyValue('--sidebar-width')),
+    };
+    this.toggleAttribute('resizing', true);
+  };
+
+  // The pane is on the right, so a move to the left widens it. The text of
+  // the pane wraps again, so align it with the diff again. The observer of
+  // the content runs after the animation frame of the sync, so clear the
+  // block offsets here.
+  private readonly onGripMove = (event: PointerEvent) => {
+    if (!this.drag) return;
+    const viewport = document.documentElement.clientWidth;
+    this.chosen = clampChosen(
+      (this.drag.width + this.drag.x - event.clientX) / viewport
+    );
+    this.updateWidth();
+    this.blockCache = undefined;
+    this.schedule(() => this.syncFromDiff());
+  };
+
+  private readonly onGripUp = () => {
+    if (!this.drag) return;
+    this.drag = undefined;
+    this.toggleAttribute('resizing', false);
+    saveChosen(this.chosen);
+  };
+
+  private readonly onGripDoubleClick = () => {
+    this.chosen = undefined;
+    saveChosen(undefined);
+    this.updateWidth();
+  };
 
   private async load(load: {key: string}) {
     this.rendered = undefined;

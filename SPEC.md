@@ -49,6 +49,17 @@ the reviewer changes the view mode. A side-by-side diff with a line length
 of 100 is about 1530 px wide, so it fits next to the pane only on a wide
 screen. The unified view fits on a 1600 px screen.
 
+The reviewer can drag a grip on the left edge of the pane to set its
+width, from 15% to 85% of the window. The plugin stores this width in
+`localStorage` (key `renderer-diff.width`) as a fraction of the window
+width, so that it fits another screen. The stored width replaces the
+automatic width on each file and each visit. A double-click on the grip
+removes it. If the browser blocks the storage, the width lasts until the
+page reloads. The text of the pane wraps again during the drag, so the
+pane aligns again with the diff. The grip covers the height of the pane
+element, so the plugin makes this element at least as high as the scroll
+container.
+
 The plugin renders a file if its path ends with `.md` or `.markdown`
 (Markdown), or with `.adoc` or `.asciidoc` (AsciiDoc). The test is
 case-insensitive. If the sidebar is open on another file, the plugin sets
@@ -258,8 +269,8 @@ not sync back to the other side.
 ## Tests
 
 - Unit tests (vitest) for the line attributes and heading ids in the
-  rendered HTML, the sanitizer, the added lines, and the functions that map
-  lines to scroll offsets and back.
+  rendered HTML, the sanitizer, the added lines, the functions that map
+  lines to scroll offsets and back, and the pane width.
 - End-to-end test (`e2e/run.sh`): a temporary Gerrit site in development
   mode, a change with Markdown and AsciiDoc files (with Mermaid diagrams),
   and checks in headless Chromium (playwright-core). Run it after each

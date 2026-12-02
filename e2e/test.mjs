@@ -385,6 +385,15 @@ check(
   'deleted file: pane shows a message',
   (await pane.locator('.message').textContent()) === 'The file does not exist in this patchset.'
 );
+const shortPane = await pane.evaluate(p => ({
+  grip: p.shadowRoot.querySelector('.grip').getBoundingClientRect().height,
+  pane: p.closest('.sidebarContents').clientHeight,
+}));
+check(
+  'deleted file: grip covers the left edge of the pane',
+  shortPane.grip >= shortPane.pane - 1,
+  `grip=${shortPane.grip} pane=${shortPane.pane}`
+);
 await page.waitForTimeout(1000);
 check(
   'deleted file: no error dialog',
@@ -407,6 +416,40 @@ await trigger.waitFor();
 check('navigation: trigger shows on doc.md', (await trigger.textContent()).includes('Hide rendered'));
 await pane.locator('h1').waitFor();
 check('navigation: pane renders doc.md', (await pane.locator('h1').textContent()) === 'Test document');
+
+// The grip on the left edge of the pane resizes it. The browser keeps the
+// width, and a double-click on the grip goes back to the automatic width.
+const autoWidth = (await paneState()).width;
+const grip = await pane.evaluate(p => {
+  const g = p.shadowRoot.querySelector('.grip').getBoundingClientRect();
+  const s = p.closest('.sidebarContents');
+  return {x: g.x + g.width / 2, y: s.getBoundingClientRect().top + 100, height: g.height, pane: s.clientHeight};
+});
+check('grip covers the left edge of the pane', grip.height >= grip.pane - 1, `grip=${grip.height} pane=${grip.pane}`);
+await scrollDiffTo(PARAGRAPH_4);
+await page.mouse.move(grip.x, grip.y);
+await page.mouse.down();
+await page.mouse.move(grip.x - 150, grip.y, {steps: 5});
+await page.mouse.move(grip.x - 300, grip.y, {steps: 5});
+await page.mouse.up();
+state = await paneState();
+check('drag on the grip widens the pane', Math.abs(state.width - autoWidth - 300) < 3, `width=${state.width} auto=${autoWidth}`);
+await checkAligned('pane stays aligned after a resize');
+await page.screenshot({path: `${shots}/10-resized.png`});
+await page.reload();
+await pane.locator('h1').waitFor();
+await frames();
+state = await paneState();
+check('reload keeps the chosen width', Math.abs(state.width - autoWidth - 300) < 3, `width=${state.width}`);
+await page.mouse.dblclick(grip.x - 300, grip.y);
+await frames();
+state = await paneState();
+check('double-click on the grip restores the automatic width', Math.abs(state.width - autoWidth) < 3, `width=${state.width}`);
+await page.reload();
+await pane.locator('h1').waitFor();
+await frames();
+state = await paneState();
+check('reload keeps the automatic width', Math.abs(state.width - autoWidth) < 3, `width=${state.width}`);
 
 // Closing the pane gives the sidebar back to Gerrit.
 await trigger.click();

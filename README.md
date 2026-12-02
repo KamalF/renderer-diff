@@ -37,6 +37,10 @@ together. Click a row of the diff: the pane shows the rendered line at the
 height of the row. When you scroll, the two sides stay aligned at this
 height, until you click another row or open another file.
 
+Drag the left edge of the pane to resize it. The browser keeps this width
+for the next files and visits, as a fraction of the window width.
+Double-click the edge to go back to the automatic width.
+
 Mermaid diagrams render in Markdown (a code fence with `mermaid`) and in
 AsciiDoc (`[mermaid]` or `[source,mermaid]` blocks).
 

@@ -52,8 +52,9 @@ use the unified view.
 - Images load only from `data:` URIs. For other images, the pane shows the
   alt text, as a link for an `http(s)` URL.
 - Markdown: raw HTML in the file shows as text.
-- AsciiDoc: includes do not resolve. The plugin removes scripts, forms,
-  styles and media from passthrough HTML.
+- AsciiDoc: includes do not resolve. The pane ignores conditional
+  directives (`ifdef`, `ifndef`, `ifeval`) and shows each branch. The
+  plugin removes scripts, forms, styles and media from passthrough HTML.
 - Edit mode is not supported.
 
 ## Development

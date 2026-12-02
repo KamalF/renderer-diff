@@ -103,6 +103,12 @@ AsciiDoc:
   `<style>`, media elements, and the `style`, `srcset`, `poster` and
   `background` attributes. A file cannot show a form that sends what the
   reviewer types to another host, or restyle the page.
+- A file that another page includes often has conditional directives
+  (`ifdef`, `ifndef`, `ifeval`) on attributes that this page sets. The
+  plugin cannot know these attributes. So before the conversion, it
+  removes the directive lines, and the pane shows the lines of each
+  branch. A one-line `ifdef` or `ifndef` keeps its text. The plugin maps
+  the line numbers of Asciidoctor back to the lines of the file.
 - With `sourcemap: true`, Asciidoctor gives the start line of each block
   (its delimiter or first content line). The block title, attribute list
   and anchor lines just above it belong to the block. A block ends where

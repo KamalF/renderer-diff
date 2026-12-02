@@ -60,6 +60,28 @@ describe('renderAsciidoc', () => {
     expect(crlf).toContain('class="listingblock" data-line-start="3" data-line-end="8"');
   });
 
+  test('shows each branch of a conditional block, with its source lines', async () => {
+    const html = await renderAsciidoc(
+      'Para one\n\n' +
+        'ifdef::undefined-attr[]\nUnder ifdef\nendif::undefined-attr[]\n\n' +
+        'ifndef::showtitle[]\nUnder ifndef\nendif::[]\n\n' +
+        'ifeval::[1 == 2]\n----\nUnder ifeval\n----\nendif::[]\n\n' +
+        'ifdef::undefined-attr[On one line]\n\n' +
+        '\\ifdef::escaped[]\n'
+    );
+    const ranges = [...html.matchAll(/data-line-start="(\d+)" data-line-end="(\d+)">\s*<(?:p|pre|div class="content")>([^<]*)/g)]
+      .map(m => [Number(m[1]), Number(m[2]), m[3].trim()]);
+    expect(ranges).toEqual([
+      [1, 4, 'Para one'],
+      [4, 8, 'Under ifdef'],
+      [8, 12, 'Under ifndef'],
+      [12, 17, ''],
+      [17, 19, 'On one line'],
+      [19, 20, 'ifdef::escaped[]'],
+    ]);
+    expect(html).toContain('<pre>Under ifeval</pre>');
+  });
+
   test('removes the mark of added blocks from passthrough HTML', async () => {
     const html = await renderAsciidoc('pass:[<span data-added>x</span>]\n');
     expect(html).not.toContain('data-added');

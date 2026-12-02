@@ -14,6 +14,31 @@ type TableBlock = AbstractBlock & {
   rows: {bySection(): [string, AbstractBlock[][]][]};
 };
 
+// If the condition of a conditional block (ifdef, ifndef, ifeval) is false,
+// Asciidoctor drops its lines. The attributes often come from the page that
+// includes the file, and the plugin cannot know them. So that the pane shows
+// each line of the file, remove the directive lines before the conversion,
+// and keep the lines of each branch. A one-line ifdef or ifndef keeps its
+// text, as when its condition is true.
+//
+// It returns the kept lines, and the line in the file of each kept line, with
+// one more item: the line after the last one.
+function removeConditionals(source: string): {lines: string[]; fileLines: number[]} {
+  const lines: string[] = [];
+  const fileLines: number[] = [];
+  const all = source.replace(/\n$/, '').split('\n');
+  all.forEach((line, i) => {
+    // The pattern of Asciidoctor (ConditionalDirectiveRx), without the
+    // escaped form (\ifdef), which Asciidoctor shows as text.
+    const match = /^(ifdef|ifndef|ifeval|endif)::\S*?\[(.+)?\]$/.exec(line.trimEnd());
+    if (match && !(match[2] && (match[1] === 'ifdef' || match[1] === 'ifndef'))) return;
+    lines.push(match ? match[2] : line);
+    fileLines.push(i + 1);
+  });
+  fileLines.push(all.length + 1);
+  return {lines, fileLines};
+}
+
 // Asciidoctor gives the start line of each block, but not the end line. A
 // block ends where the next block that it does not contain starts. The
 // converter keeps a role in the class attribute of the block element. The
@@ -27,12 +52,13 @@ async function convertWithLines(
   source: string,
   token: string
 ): Promise<{html: string; rows: Map<number, number[]>}> {
-  const doc = await load(source, {
+  const {lines, fileLines} = removeConditionals(source);
+  const fileLine = (line: number) => fileLines[line - 1];
+  const doc = await load(lines.join('\n') + '\n', {
     safe: 'secure',
     sourcemap: true,
     attributes: {showtitle: true},
   });
-  const lines = source.replace(/\n$/, '').split('\n');
   const blocks = doc
     .findBy()
     .filter(b => b.getContext() !== 'document' && b.getLineNumber());
@@ -54,7 +80,7 @@ async function convertWithLines(
       (b, j) => j > i && !isDescendant(b, block) && starts[j] > start
     );
     const end = next === -1 ? lines.length + 1 : starts[next];
-    block.addRole(`${token}-${start}-${end}`);
+    block.addRole(`${token}-${fileLine(start)}-${fileLine(end)}`);
     // The HTML converter drops the [mermaid] style. Keep it as a class, so
     // that the pane finds the diagram.
     if (block.getStyle() === 'mermaid') block.addRole('mermaid');
@@ -65,7 +91,7 @@ async function convertWithLines(
       const rowStarts = (block as TableBlock).rows
         .bySection()
         .flatMap(([, section]) => section.map(row => row[0].getLineNumber()!));
-      rows.set(start, [...rowStarts, end]);
+      rows.set(fileLine(start), [...rowStarts, end].map(fileLine));
     }
   });
   return {html: await doc.convert(), rows};

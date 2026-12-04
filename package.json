@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@asciidoctor/core": "4.1.1",
+    "@asciidoctor/core": "4.3.0",
     "@gerritcodereview/typescript-api": "3.10.0",
     "dompurify": "3.4.17",
     "lit": "3.3.3",

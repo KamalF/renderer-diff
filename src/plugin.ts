@@ -1,5 +1,8 @@
 import '@gerritcodereview/typescript-api/gerrit';
+import './content';
+import './toggle';
 
-// Gerrit 3.15 shows a rich diff of Markdown files. The plugin adds a rich
-// diff of AsciiDoc files and the Mermaid diagrams in the next commits.
-window.Gerrit?.install(() => {});
+window.Gerrit?.install(plugin => {
+  plugin.registerCustomComponent('sidebarTrigger', 'renderer-diff-toggle');
+  plugin.registerCustomComponent('diff-content', 'renderer-diff-content');
+});

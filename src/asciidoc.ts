@@ -1,6 +1,11 @@
 import DOMPurify from 'dompurify';
-import {load, type AbstractBlock} from '@asciidoctor/core';
+import {load, LoggerManager, NullLogger, type AbstractBlock} from '@asciidoctor/core';
 import {isLoadableImage, isWebUrl} from './util';
+
+// Asciidoctor logs the problems of the file (a section level out of
+// sequence, a missing include) to the console, as errors. They are the
+// concern of the author, not of the reviewer's browser.
+LoggerManager.setLogger(NullLogger.create());
 
 function isDescendant(node: AbstractBlock, ancestor: AbstractBlock): boolean {
   for (let p = node.getParent(); p; p = p.getParent()) {

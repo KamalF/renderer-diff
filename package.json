@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/plugin.ts --bundle --minify --format=iife --target=es2022 --external:node:* --outfile=dist/renderer-diff.js && cp node_modules/mermaid/dist/mermaid.min.js dist/",
+    "build": "esbuild src/plugin.ts --bundle --minify --format=iife --target=es2022 --alias:node:fs=./src/node-stub.ts --alias:node:fs/promises=./src/node-stub.ts --alias:node:path=./src/node-stub.ts --external:node:* --outfile=dist/renderer-diff.js && cp node_modules/mermaid/dist/mermaid.min.js dist/",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

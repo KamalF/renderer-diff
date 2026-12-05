@@ -48,8 +48,14 @@ describe('renderAsciidoc', () => {
     const html = await renderAsciidoc(
       'Text pass:[<span data-line-start="1" data-line-end="1" class="rd-line-1-1">x</span>]\n'
     );
-    expect(html).toContain('<span class="rd-line-1-1">x</span>');
+    expect(html).toContain('<span>x</span>');
     expect(html.match(/data-line-start/g)).toHaveLength(1);
+  });
+
+  test('gives a section the line where its first block starts', async () => {
+    const html = await renderAsciidoc('== A\n\n++++\n<p>raw</p>\n++++\n\n== B\n');
+    expect(html).toContain('class="sect1" data-line-start="1" data-line-end="7" data-title-end="3"');
+    expect(html).toContain('class="sect1" data-line-start="7" data-line-end="8" data-title-end="8"');
   });
 
   test('counts the title and attribute lines above a block', async () => {
@@ -80,6 +86,14 @@ describe('renderAsciidoc', () => {
       [19, 20, 'ifdef::escaped[]'],
     ]);
     expect(html).toContain('<pre>Under ifeval</pre>');
+  });
+
+  test('removes the marks of the rich diff from passthrough HTML', async () => {
+    const html = await renderAsciidoc(
+      'pass:[<div class="diff-cell keep unified-block" data-side="left" data-line="1" ' +
+        'data-title-end="2"><ins class="diff-highlight-add">x</ins><div class="rd-diagram"></div></div>]\n'
+    );
+    expect(html).toContain('<div class="keep"><ins>x</ins><div></div></div>');
   });
 
   test('keeps the other classes of a block', async () => {

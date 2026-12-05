@@ -81,6 +81,13 @@ async function convertWithLines(
     );
     const end = next === -1 ? lines.length + 1 : starts[next];
     block.addRole(`${token}-${fileLine(start)}-${fileLine(end)}`);
+    // The title of a section ends where its first block starts. This block
+    // can be a passthrough block, which has no element of its own.
+    if (block.getContext() === 'section') {
+      const first = blocks[i + 1];
+      const titleEnd = first && isDescendant(first, block) ? starts[i + 1] : end;
+      block.addRole(`${token}-title-${fileLine(titleEnd)}`);
+    }
     // The HTML converter drops the [mermaid] style. Keep it as a class, so
     // that the pane finds the diagram.
     if (block.getStyle() === 'mermaid') block.addRole('mermaid');
@@ -98,17 +105,22 @@ async function convertWithLines(
 }
 
 function setLines(root: DocumentFragment, token: string) {
-  const pattern = new RegExp(`^${token}-(\\d+)-(\\d+)$`);
+  const lines = new RegExp(`^${token}-(\\d+)-(\\d+)$`);
+  const title = new RegExp(`^${token}-title-(\\d+)$`);
   for (const element of root.querySelectorAll('[class]')) {
-    for (const name of element.classList) {
-      const match = pattern.exec(name);
-      if (!match) continue;
+    for (const name of [...element.classList]) {
+      const match = lines.exec(name);
+      const titleMatch = title.exec(name);
+      if (!match && !titleMatch) continue;
       element.classList.remove(name);
-      if (!element.classList.length) element.removeAttribute('class');
-      element.setAttribute('data-line-start', match[1]);
-      element.setAttribute('data-line-end', match[2]);
-      break;
+      if (match) {
+        element.setAttribute('data-line-start', match[1]);
+        element.setAttribute('data-line-end', match[2]);
+      } else {
+        element.setAttribute('data-title-end', titleMatch![1]);
+      }
     }
+    if (!element.classList.length) element.removeAttribute('class');
   }
 }
 
@@ -136,12 +148,28 @@ const PURIFY_CONFIG = {
     'style', 'form', 'input', 'button', 'select', 'textarea', 'option',
     'video', 'audio', 'source', 'track', 'picture',
   ],
-  // The line attributes come from the plugin only (see setLines).
+  // The line attributes come from the plugin only (see setLines). The rich
+  // diff of Gerrit reads data-side and data-line to find the line of a new
+  // comment.
   FORBID_ATTR: [
     'style', 'srcset', 'poster', 'background',
-    'data-line-start', 'data-line-end',
+    'data-line-start', 'data-line-end', 'data-title-end',
+    'data-side', 'data-line',
   ],
 };
+
+// Classes that the rich diff of Gerrit and this plugin give to their own
+// elements. A file must not fake a diff cell, a highlight or a diagram.
+const RESERVED_CLASS = /^(diff-|unified-|cell-|add-comment|selection-|rd-)/;
+
+function removeReservedClasses(root: DocumentFragment) {
+  for (const element of root.querySelectorAll('[class]')) {
+    for (const name of [...element.classList]) {
+      if (RESERVED_CLASS.test(name)) element.classList.remove(name);
+    }
+    if (!element.classList.length) element.removeAttribute('class');
+  }
+}
 
 export async function renderAsciidoc(source: string): Promise<string> {
   const token = `rd-${crypto.randomUUID()}`;
@@ -151,6 +179,7 @@ export async function renderAsciidoc(source: string): Promise<string> {
     RETURN_DOM_FRAGMENT: true,
   });
   setLines(fragment, token);
+  removeReservedClasses(fragment);
   setRowLines(fragment, rows);
   for (const img of fragment.querySelectorAll('img')) {
     const src = img.getAttribute('src') ?? '';

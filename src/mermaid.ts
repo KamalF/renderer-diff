@@ -1,21 +1,28 @@
+// Renders the Mermaid diagrams of the rich diff, for Markdown files (the
+// viewer of Gerrit) and for AsciiDoc files (the viewer of this plugin).
+//
 // Mermaid is about 5 MB, ten times the plugin. Gerrit loads plugins on each
 // page, so Mermaid is a separate file in the static/ directory of the Gerrit
-// site, which the pane fetches only when a file has a diagram.
+// site, which the plugin fetches only when a file has a diagram.
 //
 // Mermaid lets HTML in labels through (remote images, forms), and it
 // renders into the document to measure the diagram. So each diagram renders
 // in its own sandboxed iframe: an opaque origin without access to the Gerrit
 // page or its cookies, no form submission, no navigation of the page, and a
 // Content-Security-Policy that blocks all requests.
+//
+// The viewer renders its rows with Lit. The plugin adds its elements next to
+// the code block and hides the code block, but never moves or removes an
+// element of Lit. When Lit renders other content in a row, the plugin finds
+// the change on the next update and renders the diagram again.
+
+import {css} from 'lit';
 
 declare global {
   interface Window {
     CANONICAL_PATH?: string;
   }
 }
-
-/** Markdown fences, AsciiDoc [source,mermaid] and AsciiDoc [mermaid] blocks. */
-const SELECTOR = 'code.language-mermaid, .mermaid pre';
 
 const CONFIG = {
   startOnLoad: false,
@@ -39,11 +46,44 @@ const CONFIG = {
   ],
 };
 
+const STYLES = css`
+  .rd-diagram iframe {
+    display: block;
+    width: 100%;
+    border: 0;
+    /* A diagram has nothing to click, and a click is the way to make the
+       frame load another page. */
+    pointer-events: none;
+  }
+  .rd-source {
+    font: inherit;
+    font-size: var(--font-size-small, 12px);
+    color: var(--link-color, #1a73e8);
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+  .rd-error {
+    color: var(--error-text-color, #c5221f);
+    font-style: italic;
+  }
+`;
+
 interface FrameMessage {
   rendererDiff: true;
   key: string;
   height?: number;
   error?: string;
+}
+
+interface Diagram {
+  pre: HTMLElement;
+  /** The source of the diagram when the plugin rendered it. */
+  source: string;
+  /** The element of the plugin, before the code block. */
+  holder: HTMLElement;
+  frameWindow?: Window;
 }
 
 // One listener for all frames. The key is the window of a frame, so that an
@@ -61,7 +101,7 @@ function listen() {
 }
 
 // A sandboxed frame has an opaque origin, and the browser does not use its
-// HTTP cache for it: each frame would download the 5 MB again. So the pane
+// HTTP cache for it: each frame would download the 5 MB again. So the plugin
 // fetches mermaid.min.js once (same origin, cached) and puts it inline in
 // each frame, which then makes no request at all.
 let mermaidScript: Promise<string> | undefined;
@@ -80,7 +120,7 @@ function loadMermaid(): Promise<string> {
       }
       return script;
     });
-    // Try again for the next file.
+    // Try again for the next diagram.
     mermaidScript.catch(() => (mermaidScript = undefined));
   }
   return mermaidScript;
@@ -101,6 +141,8 @@ function frameDocument(source: string, script: string, key: string): string {
     'img-src data:',
     'font-src data:',
   ].join('; ');
+  const dark = document.documentElement.classList.contains('darkTheme');
+  const config = {...CONFIG, theme: dark ? 'dark' : 'default'};
   return `<!doctype html>
 <html><head>
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -112,7 +154,7 @@ const post = message => parent.postMessage({rendererDiff: true, key: ${scriptJso
 if (!window.mermaid) {
   post({error: 'cannot run mermaid.min.js'});
 } else {
-  mermaid.initialize(${scriptJson(CONFIG)});
+  mermaid.initialize(${scriptJson(config)});
   mermaid.render('diagram', ${scriptJson(source)}).then(({svg}) => {
     document.body.innerHTML = svg;
     // A link (<a>, <area>) would load another page in the frame, inside the
@@ -130,73 +172,170 @@ if (!window.mermaid) {
 </body></html>`;
 }
 
-function addError(element: Element, error: unknown) {
-  const message = document.createElement('div');
-  message.className = 'message';
-  message.textContent = `Cannot render the diagram: ${error}`;
-  element.after(message);
+const diagrams = new WeakMap<Node, Set<Diagram>>();
+const byPre = new WeakMap<Element, Diagram>();
+
+// Each diagram loads its frame when its code block comes near the window:
+// each frame runs its own copy of Mermaid, about 0.3 s and 8 MB.
+let observer: IntersectionObserver | undefined;
+
+function observe(diagram: Diagram) {
+  if (typeof IntersectionObserver === 'undefined') {
+    start(diagram);
+    return;
+  }
+  observer ??= new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer!.unobserve(entry.target);
+        const diagram = byPre.get(entry.target);
+        if (diagram) start(diagram);
+      }
+    },
+    {rootMargin: '1000px 0px'}
+  );
+  observer.observe(diagram.pre);
 }
 
-/** Replaces each Mermaid block in `root` with its diagram. */
-export async function renderDiagrams(root: ParentNode) {
-  const sources = [...root.querySelectorAll<HTMLElement>(SELECTOR)];
-  if (!sources.length) return;
+function showError(diagram: Diagram, error: unknown) {
+  const message = document.createElement('div');
+  message.className = 'rd-error';
+  message.textContent = `Cannot render the diagram: ${error}`;
+  diagram.holder.replaceChildren(message);
+  diagram.pre.hidden = false;
+}
+
+async function start(diagram: Diagram) {
   let script: string;
   try {
     script = await loadMermaid();
   } catch (e) {
-    for (const source of sources) addError(source.closest('pre') ?? source, e);
+    showError(diagram, e);
     return;
   }
+  // The row can show other content while the script loads.
+  if (!diagram.holder.isConnected) return;
   listen();
-  for (const source of sources) {
-    const pre = source.closest('pre') ?? source;
-    // The pane can show another file while the script loads.
-    if (!pre.isConnected) continue;
-    const frame = document.createElement('iframe');
-    frame.className = 'mermaid-diagram';
-    frame.setAttribute('sandbox', 'allow-scripts');
-    // A page that the frame loads instead of its own document does not know
-    // the key, so it cannot resize the frame or send an error.
-    const key = crypto.randomUUID();
-    frame.srcdoc = frameDocument(source.textContent ?? '', script, key);
-    // A diagram has nothing to click, and a click is the way to make the
-    // frame load another page. Keep the frame out of the tab order too.
-    frame.style.pointerEvents = 'none';
-    frame.tabIndex = -1;
-    // Not hidden: Mermaid measures text, which fails in a frame that the
-    // browser does not render (display: none) in some browsers.
-    frame.style.height = '0';
-    // In Markdown, the source lines are on the code element, and so is the
-    // mark of added lines if the pane set it before the frame existed.
-    for (const name of ['data-line-start', 'data-line-end', 'data-added']) {
-      const value = source.getAttribute(name);
-      if (value !== null) frame.setAttribute(name, value);
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.tabIndex = -1;
+  // A page that the frame loads instead of its own document does not know
+  // the key, so it cannot resize the frame or send an error.
+  const key = crypto.randomUUID();
+  frame.srcdoc = frameDocument(diagram.source, script, key);
+  // Not hidden: Mermaid measures text, which fails in a frame that the
+  // browser does not render (display: none) in some browsers.
+  frame.style.height = '0';
+  diagram.holder.replaceChildren(frame);
+  const frameWindow = frame.contentWindow!;
+  diagram.frameWindow = frameWindow;
+  const fail = (error: string) => {
+    handlers.delete(frameWindow);
+    showError(diagram, error);
+  };
+  handlers.set(frameWindow, message => {
+    if (message.key !== key) return;
+    if (message.error !== undefined) {
+      fail(message.error);
+    } else if (message.height !== undefined) {
+      frame.style.height = `${message.height}px`;
+      if (!diagram.holder.querySelector('.rd-source')) showDiagram(diagram);
     }
-    pre.after(frame);
-    const frameWindow = frame.contentWindow!;
-    // Shows the error in place of the frame, and of the code block if it is
-    // still there.
-    const fail = (error: string) => {
-      handlers.delete(frameWindow);
-      addError(frame, error);
-      frame.remove();
-    };
-    handlers.set(frameWindow, message => {
-      if (message.key !== key) return;
-      if (message.error !== undefined) {
-        fail(message.error);
-      } else if (message.height !== undefined) {
-        frame.style.height = `${message.height}px`;
-        pre.remove();
-      }
-    });
-    // The frame loads its own document once. Another load means that the
-    // diagram made the frame load a page, by a way that the link strip in
-    // the frame missed. Remove the frame with that page.
-    let loads = 0;
-    frame.addEventListener('load', () => {
-      if (++loads > 1) fail('the diagram tried to load another page');
-    });
+  });
+  // The frame loads its own document once. Another load means that the
+  // diagram made the frame load a page, by a way that the link strip in the
+  // frame missed. Remove the frame with that page.
+  let loads = 0;
+  frame.addEventListener('load', () => {
+    if (++loads > 1) fail('the diagram tried to load another page');
+  });
+}
+
+// The diagram replaces the code block. A button shows the code block again,
+// with the highlights of the changed lines.
+function showDiagram(diagram: Diagram) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'rd-source';
+  const label = () => (button.textContent = diagram.pre.hidden ? 'Show source' : 'Hide source');
+  button.addEventListener('click', () => {
+    diagram.pre.hidden = !diagram.pre.hidden;
+    label();
+  });
+  diagram.pre.hidden = true;
+  label();
+  diagram.holder.append(button);
+}
+
+function remove(diagram: Diagram) {
+  observer?.unobserve(diagram.pre);
+  byPre.delete(diagram.pre);
+  if (diagram.frameWindow) handlers.delete(diagram.frameWindow);
+  diagram.holder.remove();
+  diagram.pre.hidden = false;
+}
+
+/** The code blocks of diagrams: Markdown and AsciiDoc [source,mermaid], and AsciiDoc [mermaid]. */
+function diagramBlocks(root: ParentNode): Set<HTMLElement> {
+  const blocks = new Set<HTMLElement>();
+  for (const code of root.querySelectorAll('code.language-mermaid')) {
+    const pre = code.closest('pre');
+    if (pre) blocks.add(pre);
   }
+  for (const pre of root.querySelectorAll<HTMLElement>('.mermaid pre')) blocks.add(pre);
+  return blocks;
+}
+
+function addStyles(root: ParentNode) {
+  if (!(root instanceof ShadowRoot)) return;
+  const sheet = STYLES.styleSheet;
+  if (sheet && !root.adoptedStyleSheets.includes(sheet)) {
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  }
+}
+
+/**
+ * Renders the diagrams of `root`. Call it after each update of the content:
+ * it keeps the diagrams whose source did not change.
+ */
+export function renderDiagrams(root: ParentNode) {
+  const current = diagramBlocks(root);
+  let tracked = diagrams.get(root);
+  for (const diagram of tracked ?? []) {
+    if (current.has(diagram.pre) && diagram.pre.textContent === diagram.source) continue;
+    remove(diagram);
+    tracked!.delete(diagram);
+  }
+  if (!current.size) return;
+  addStyles(root);
+  if (!tracked) diagrams.set(root, (tracked = new Set()));
+  for (const pre of current) {
+    if (byPre.has(pre)) continue;
+    const holder = document.createElement('div');
+    holder.className = 'rd-diagram';
+    pre.before(holder);
+    const diagram: Diagram = {pre, source: pre.textContent ?? '', holder};
+    byPre.set(pre, diagram);
+    tracked.add(diagram);
+    observe(diagram);
+  }
+}
+
+/**
+ * Renders the diagrams of each rich diff: after each update of
+ * gr-diff-markdown-viewer, also of the AsciiDoc viewer, which extends it.
+ */
+export async function installDiagrams() {
+  await customElements.whenDefined('gr-diff-markdown-viewer');
+  const viewer = customElements.get('gr-diff-markdown-viewer')!;
+  const prototype = viewer.prototype as HTMLElement & {
+    updated?(changed: unknown): void;
+    renderRoot: ParentNode;
+  };
+  const updated = prototype.updated;
+  prototype.updated = function (this: typeof prototype, changed: unknown) {
+    updated?.call(this, changed);
+    renderDiagrams(this.renderRoot);
+  };
 }

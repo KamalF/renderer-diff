@@ -5,37 +5,75 @@ import {chromium} from 'playwright-core';
 const [url, shots] = process.argv.slice(2);
 const CHROME = process.env.CHROME ?? '/usr/bin/chromium-browser';
 
-// Line 1 is the title. Section s starts at line 3 + 12 * (s - 1), and its
-// paragraph is on the 2 lines that follow the heading and a blank line.
-// Version 2 changes the paragraph of these sections.
-const CHANGED = [6, 20, 34];
-function doc(version) {
-  const lines = ['# Test document', ''];
-  for (let s = 1; s <= 40; s++) {
-    lines.push(`## Section ${s}`, '');
-    lines.push(`Text of section ${s}, version ${CHANGED.includes(s) ? version : 1}.`);
-    lines.push('Second line of the same paragraph.', '');
-    lines.push('- item one', '- item two', '');
-    lines.push('```c', `int section_${s};`, '```', '');
-  }
-  lines.push('```mermaid', 'graph TD', '  A[Markdown] --> B[Diagram]', '```', '');
-  lines.push('[Go to section 4](#section-4)', '');
-  return lines.join('\n');
-}
-// The same layout in AsciiDoc: section s starts at line 3 + 12 * (s - 1).
-function adoc() {
+// An AsciiDoc file with 12 sections. Version 2 changes some of them:
+// section 3 changes a word, section 5 gets a new paragraph, section 7
+// changes its code, section 9 loses a list item, the diagram changes, and
+// section 11 loses its paragraph.
+function adoc(version) {
   const lines = ['= AsciiDoc test', ''];
-  for (let s = 1; s <= 40; s++) {
+  for (let s = 1; s <= 12; s++) {
     lines.push(`== Section ${s}`, '');
-    lines.push(`Text of section ${s}.`, 'Second line of the same paragraph.', '');
-    lines.push('* item one', '* item two', '');
-    lines.push('----', `int section_${s};`, '----', '');
+    if (!(s === 11 && version === 2)) {
+      lines.push(`Text of section ${s}, version ${s === 3 ? version : 1}.`);
+      lines.push('Second line of the same paragraph.', '');
+    }
+    if (s === 5 && version === 2) lines.push('A new paragraph in section 5.', '');
+    lines.push('* item one', '* item two');
+    if (!(s === 9 && version === 2)) lines.push('* item three');
+    lines.push('');
+    lines.push('[source,c]', '----', `int section_${s};`);
+    if (s === 7 && version === 2) lines.push('int added_line;');
+    lines.push('----', '');
   }
-  lines.push('[mermaid]', '....', 'graph TD', '  A[AsciiDoc] --> B[Diagram]', '....', '');
+  lines.push('[mermaid]', '....', 'graph TD', `  A[AsciiDoc] --> B[Diagram v${version}]`, '....', '');
+  lines.push('See <<_section_2>>.', '');
   return lines.join('\n');
 }
-const PARAGRAPH_4 = 3 + 12 * 3 + 2; // 41-42
-const CHANGED_LINE = 3 + 12 * 33 + 2; // 401, in the last hunk
+
+function markdown(version) {
+  return [
+    '# Markdown test',
+    '',
+    `Text, version ${version}.`,
+    '',
+    '```mermaid',
+    'graph TD',
+    `  A[Markdown] --> B[Diagram v${version}]`,
+    '```',
+    '',
+  ].join('\n');
+}
+
+// Files that try to make the browser send requests. Each URL contains
+// "evil", and the test fails if the browser requests one.
+const EVIL_DIAGRAMS = [
+  ['graph TD', `  A["<img src='https://evil.example/label.png'>"] --> B["<form action='https://evil.example/f'><input type='password'></form>"]`],
+  ['flowchart LR', '  C@{ img: "https://evil.example/shape.png", label: "x", pos: "t", h: 60 }'],
+  ['flowchart LR', '  L[Click me] --> M', '  click L href "https://evil.example/click"'],
+  ['flowchart LR', `  N["<img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' usemap='#mm' width='200' height='60'><map name='mm'><area shape='default' href='https://evil.example/area'></map>Map"] --> O`],
+  ['graph TD', '  D --> E', '  classDef x fill:url(https://evil.example/css.png)', '  class D x'],
+];
+const EVIL_MD = [
+  '# Evil',
+  '',
+  '![tracker](https://evil.example/md.png)',
+  '',
+  ...EVIL_DIAGRAMS.flatMap(d => ['```mermaid', ...d, '```', '']),
+].join('\n');
+const EVIL_ADOC = [
+  '= Evil',
+  '',
+  'image::https://evil.example/adoc.png[tracker]',
+  '',
+  '++++',
+  '<img src="https://evil.example/pass.png"><div class="diff-cell" data-side="left" data-line="1">fake</div>',
+  '++++',
+  '',
+  ...EVIL_DIAGRAMS.flatMap(d => ['[mermaid]', '....', ...d, '....', '']),
+].join('\n');
+
+// The line of the first line of `adoc(2)` that starts with `text`.
+const lineOf = text => adoc(2).split('\n').findIndex(l => l.startsWith(text)) + 1;
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -45,7 +83,11 @@ function check(name, ok, detail = '') {
 
 const browser = await chromium.launch({executablePath: CHROME});
 const page = await browser.newPage({viewport: {width: 1600, height: 900}});
-page.on('pageerror', e => console.log('page error:', e.message));
+const pageErrors = [];
+page.on('pageerror', e => {
+  console.log('page error:', e.message);
+  pageErrors.push(e.message);
+});
 
 // Development auth. `init --dev` creates the administrator account 1000000.
 await page.goto(`${url}/login/?account_id=1000000`);
@@ -63,400 +105,331 @@ async function rest(method, path, data, contentType = 'application/json') {
   return text ? JSON.parse(text.replace(/^\)\]\}'\n/, '')) : undefined;
 }
 
-// A file that tries to make the browser send requests. Each URL contains
-// "evil", and the test fails if the browser requests one.
-const EVIL = [
-  '# Evil',
-  '',
-  '![tracker](https://evil.example/md.png)',
-  '',
-  '```mermaid',
-  'graph TD',
-  `  A["<img src='https://evil.example/label.png'>"] --> B["<form action='https://evil.example/f'><input type='password'></form>"]`,
-  '```',
-  '',
-  '```mermaid',
-  'flowchart LR',
-  '  C@{ img: "https://evil.example/shape.png", label: "x", pos: "t", h: 60 }',
-  '```',
-  '',
-  '```mermaid',
-  'flowchart LR',
-  '  L[Click me] --> M',
-  '  click L href "https://evil.example/click"',
-  '```',
-  '',
-  '```mermaid',
-  'flowchart LR',
-  `  N["<img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' usemap='#mm' width='200' height='60'><map name='mm'><area shape='default' href='https://evil.example/area'></map>Map"] --> O`,
-  '```',
-  '',
-  '```mermaid',
-  'graph TD',
-  '  D --> E',
-  '  classDef x fill:url(https://evil.example/css.png)',
-  '  class D x',
-  '```',
-  '',
-].join('\n');
-
-// Patchset 1 is the empty change. Patchset 2 adds doc.md, patchset 3
-// changes 3 lines of it, patchset 4 adds main.c, patchset 5 adds doc.adoc,
-// patchset 6 adds evil.md, and patchset 7 deletes it.
+// Patchset 1 is the empty change. Patchset 2 adds doc.adoc, doc.md and
+// main.c. Patchset 3 changes doc.adoc and doc.md. Patchset 4 adds evil.md
+// and evil.adoc, and patchset 5 deletes evil.adoc.
 await rest('PUT', '/projects/test', {create_empty_commit: true});
 const {_number: id} = await rest('POST', '/changes/', {
   project: 'test',
   branch: 'master',
-  subject: 'Add test document',
+  subject: 'Add test documents',
 });
-const edits = [
-  ['doc.md', doc(1)],
-  ['doc.md', doc(2)],
-  ['main.c', 'int main;\n'],
-  ['doc.adoc', adoc()],
-  ['evil.md', EVIL],
+const patchsets = [
+  [['doc.adoc', adoc(1)], ['doc.md', markdown(1)], ['main.c', 'int main;\n']],
+  [['doc.adoc', adoc(2)], ['doc.md', markdown(2)]],
+  [['evil.md', EVIL_MD], ['evil.adoc', EVIL_ADOC]],
 ];
-for (const [path, content] of edits) {
-  await rest('PUT', `/changes/${id}/edit/${path}`, content, 'application/octet-stream');
+for (const files of patchsets) {
+  for (const [path, content] of files) {
+    await rest('PUT', `/changes/${id}/edit/${path}`, content, 'application/octet-stream');
+  }
   await rest('POST', `/changes/${id}/edit:publish`, {notify: 'NONE'});
 }
-await rest('DELETE', `/changes/${id}/edit/evil.md`, {});
+await rest('DELETE', `/changes/${id}/edit/evil.adoc`, {});
 await rest('POST', `/changes/${id}/edit:publish`, {notify: 'NONE'});
 
-const trigger = page.locator('renderer-diff-trigger gr-button');
-const pane = page.locator('renderer-diff-pane');
+const toggle = page.locator('renderer-diff-toggle gr-button');
+const nativeToggle = page.locator('gr-diff-view #toggleRichMarkdown');
+const viewer = page.locator('renderer-diff-asciidoc-viewer');
+const nativeViewer = page.locator('gr-diff-view gr-diff-markdown-viewer');
+const diffHost = page.locator('gr-diff-view gr-diff-host');
 
-const frames = () =>
-  page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+const hostHidden = () => diffHost.evaluate(h => h.style.display === 'none');
 
-async function rowTop(line) {
-  const row = page.locator(`td.lineNum.right[data-value="${line}"]`).first();
-  return (await row.count()) ? (await row.boundingBox())?.y : undefined;
+// Opens the rich diff of an AsciiDoc file and waits for its rows.
+async function openRich(path) {
+  await page.goto(`${url}/c/test/+/${id}/${path}`);
+  await toggle.waitFor();
+  await page.waitForTimeout(500);
+  if ((await toggle.textContent()).includes('Rich diff')) await toggle.click();
+  await viewer.locator('.diff-cell, .unified-block').first().waitFor();
 }
 
-// The pane width, its top edge, and the innermost block at the reference
-// line, `offset` pixels below that edge.
-function paneState(offset = 0) {
-  return pane.evaluate((p, offset) => {
-    const scroller = p.closest('.sidebarContents');
-    const top = scroller.getBoundingClientRect().top;
-    const y = top + offset + 1;
-    let block;
-    for (const el of p.shadowRoot.querySelectorAll('[data-line-start]')) {
-      const r = el.getBoundingClientRect();
-      if (r.top <= y && r.bottom > y) block = el;
-    }
-    return {
-      width: scroller.getBoundingClientRect().width,
-      top,
-      start: Number(block?.dataset.lineStart),
-      end: Number(block?.dataset.lineEnd),
-    };
-  }, offset);
-}
-
-// The first diff line below `y`. A short diff cannot scroll its first line
-// up to the top edge of the pane.
-function diffLineAt(y) {
-  return page.locator('td.lineNum.right[data-value]').evaluateAll((cells, y) => {
-    for (const c of cells) {
-      const r = c.getBoundingClientRect();
-      const line = Number(c.dataset.value);
-      if (line > 0 && r.height && r.bottom > y) return line;
-    }
-    return undefined;
-  }, y + 1);
-}
-
-// The block at the reference line of the pane must contain the diff line at
-// the same height. If that line is blank, the pane shows the next block.
-async function checkAligned(name, offset = 0) {
-  await frames();
-  await frames();
-  const state = await paneState(offset);
-  const line = await diffLineAt(state.top + offset);
-  check(
-    name,
-    line !== undefined && state.start - 1 <= line && line <= state.end,
-    `diff line=${line} pane block=${state.start}-${state.end}`
-  );
-}
-
-async function scrollPane(dy) {
-  await pane.evaluate((p, d) => (p.closest('.sidebarContents').scrollTop += d), dy);
-}
-
-async function scrollDiffTo(line) {
-  const {top} = await paneState();
-  const y = await rowTop(line);
-  await page.evaluate(d => window.scrollBy(0, d), y - top);
-}
-
-async function diffFits() {
-  return page.locator('gr-diff').first().evaluate(
-    d => d.shadowRoot.querySelector('table').getBoundingClientRect().right <=
-      document.documentElement.clientWidth + 1
-  );
-}
-
-// Full file: patchset 2 against its parent, side-by-side view.
-await page.goto(`${url}/c/test/+/${id}/2/doc.md`);
-await trigger.waitFor();
-await trigger.click();
-await pane.locator('h1').waitFor();
-await frames();
-let state = await paneState();
-check('pane renders the file', (await pane.locator('h1').textContent()) === 'Test document');
-const sides = await pane.evaluate(p => ({
-  right: p.closest('.sidebarContents').getBoundingClientRect().right,
-  viewport: document.documentElement.clientWidth,
-}));
+// --- AsciiDoc: patchset 2 against patchset 3, side by side.
+await page.goto(`${url}/c/test/+/${id}/2..3/doc.adoc`);
+await toggle.waitFor();
+check('AsciiDoc: the plugin shows its Rich diff button', (await toggle.textContent()).includes('Rich diff'));
+check('AsciiDoc: Gerrit shows no Rich diff button', (await nativeToggle.count()) === 0);
+await toggle.click();
+await viewer.locator('.diff-cell').first().waitFor();
+check('AsciiDoc: the button switches to Source diff', (await toggle.textContent()).includes('Source diff'));
+check('AsciiDoc: the source diff hides', await hostHidden());
 check(
-  'pane is on the right',
-  Math.abs(sides.right - sides.viewport) < 3,
-  `right=${sides.right} viewport=${sides.viewport}`
+  'AsciiDoc: the columns are Base and Revision',
+  (await viewer.locator('.column-header').allTextContents()).join() === 'Base,Revision'
 );
-const diffBox = await page.locator('gr-diff').first().boundingBox();
-check('diff is on the left', diffBox.x < 50, `x=${diffBox.x}`);
+const cells = await viewer.evaluate(v =>
+  [...v.shadowRoot.querySelectorAll('.diff-cell')].map(c => ({
+    side: c.dataset.side,
+    line: Number(c.dataset.line),
+    cls: c.className,
+    text: c.querySelector('.cell-content').textContent.replace(/\s+/g, ' ').trim(),
+    ins: [...c.querySelectorAll('ins')].map(e => e.textContent),
+    del: [...c.querySelectorAll('del')].map(e => e.textContent),
+  }))
+);
+const cell = (side, pattern) => cells.find(c => c.side === side && pattern.test(c.text));
+check('AsciiDoc: the title renders', cell('right', /^AsciiDoc test$/)?.cls.includes('diff-cell') === true);
+const s3 = cell('right', /section 3, version 2/);
+check('AsciiDoc: a changed paragraph is modified', s3?.cls.includes('modified-right'), s3?.cls);
+check('AsciiDoc: the changed word is highlighted', s3?.ins.join() === '2', `ins=${s3?.ins}`);
+const s3Left = cell('left', /section 3, version 1/);
+check('AsciiDoc: the old word is highlighted', s3Left?.del.join() === '1', `del=${s3Left?.del}`);
+const added = cell('right', /A new paragraph in section 5/);
+check('AsciiDoc: a new paragraph is added', added?.cls.includes(' added'), added?.cls);
+const removed = cells.find(c => c.side === 'left' && c.cls.includes(' deleted'));
+check('AsciiDoc: a removed paragraph is deleted', /section 11/.test(removed?.text ?? ''), removed?.text);
+const code = await viewer.evaluate(v =>
+  [...v.shadowRoot.querySelectorAll('.diff-cell.right .diff-highlight-add')].map(e => e.textContent)
+);
+check('AsciiDoc: a new line of code is highlighted', code.includes('int added_line;'), code.join('|'));
+const item = await viewer.evaluate(
+  v => v.shadowRoot.querySelectorAll('.diff-cell.left li.diff-list-item-del').length
+);
+check('AsciiDoc: a removed list item is marked', item === 1, `items=${item}`);
 check(
-  'side-by-side: pane takes the minimum width',
-  Math.abs(state.width - 480) < 5,
-  `width=${state.width}`
+  'AsciiDoc: a block starts at its line',
+  cell('right', /^Section 4$/)?.line === lineOf('== Section 4'),
+  `line=${cell('right', /^Section 4$/)?.line}`
 );
-await page.screenshot({path: `${shots}/1-side-by-side.png`});
-await pane.frameLocator('iframe.mermaid-diagram').locator('svg').waitFor();
-check('Markdown: Mermaid diagram renders', await pane.locator('iframe.mermaid-diagram').isVisible());
-// Patchset 2 adds the whole file, so no block is green.
+await page.screenshot({path: `${shots}/1-asciidoc-side-by-side.png`});
+
+// Mermaid in the AsciiDoc rich diff: the diagram changed, so both sides
+// show it.
+// A diagram loads when it comes near the window.
+await viewer.locator('.mermaid').nth(1).scrollIntoViewIfNeeded();
+const diagrams = viewer.locator('.rd-diagram iframe');
+await diagrams.nth(1).waitFor();
+await diagrams.nth(0).contentFrame().locator('svg').waitFor();
+await diagrams.nth(1).contentFrame().locator('svg').waitFor();
+const labels = [];
+for (let i = 0; i < 2; i++) {
+  labels.push(await diagrams.nth(i).contentFrame().locator('svg').textContent());
+}
 check(
-  'new file: no block is green',
-  (await pane.evaluate(p => p.shadowRoot.querySelectorAll('[data-added]').length)) === 0
+  'AsciiDoc: Mermaid renders the old and the new diagram',
+  /Diagram v1/.test(labels[0]) && /Diagram v2/.test(labels[1]),
+  labels.map(l => l.match(/Diagram v\d/)?.[0]).join()
 );
+await page.waitForTimeout(500);
+const codeHidden = await viewer.evaluate(v =>
+  [...v.shadowRoot.querySelectorAll('.rd-diagram + pre')].map(p => p.hidden)
+);
+check('AsciiDoc: the diagram replaces its code', codeHidden.length === 2 && codeHidden.every(h => h), codeHidden.join());
+await viewer.locator('.rd-diagram button.rd-source').nth(1).click();
+check(
+  'AsciiDoc: Show source shows the changed lines',
+  await viewer.locator('.diff-cell.right .rd-diagram + pre .diff-code-line-add').isVisible()
+);
+await viewer.locator('.rd-diagram').nth(1).scrollIntoViewIfNeeded();
+await page.screenshot({path: `${shots}/2-asciidoc-mermaid.png`});
 
-await scrollDiffTo(PARAGRAPH_4);
-await checkAligned('diff scroll moves the pane');
-await page.screenshot({path: `${shots}/2-diff-scroll.png`});
+// A cross reference goes to the section on the same side, and the URL of
+// the page stays.
+const before = page.url();
+await viewer.locator('.diff-cell.right a[href="#_section_2"]').click();
+await page.waitForTimeout(500);
+const target = await viewer.evaluate(v => {
+  const h = v.shadowRoot.querySelector('.diff-cell.right h2[id="_section_2"]');
+  return h.getBoundingClientRect().top;
+});
+check('AsciiDoc: a cross reference scrolls to its section', target > 0 && target < 900, `top=${target}`);
+check('AsciiDoc: a cross reference keeps the URL', page.url() === before, page.url());
 
-await scrollPane(400);
-await checkAligned('pane scroll moves the diff');
-await page.screenshot({path: `${shots}/3-pane-scroll.png`});
-
-// A link to a heading of the file jumps the pane there, and the diff follows.
-await pane.locator('a[href="#section-4"]').click();
-await checkAligned('link to a section moves the pane and the diff');
-state = await paneState();
-check('link to a section shows the section', state.start === 39, `block=${state.start}`);
-
-// Unified view: the diff fits next to the pane.
-await rest('PUT', '/accounts/self/preferences', {diff_view: 'UNIFIED_DIFF'});
-await page.reload();
-await pane.locator('h1').waitFor();
-await frames();
-state = await paneState();
-check('unified: diff fits next to the pane', await diffFits(), `width=${state.width}`);
+// A comment from the rich diff goes to the first line of its block.
+const s4 = viewer.locator('.diff-cell.right', {hasText: 'Text of section 4'});
+await s4.scrollIntoViewIfNeeded();
+await s4.hover();
+await s4.locator('.add-comment-btn').click();
+await s4.locator('gr-comment-thread').waitFor();
+await page.waitForTimeout(500);
+await page.keyboard.type('Comment from the rich diff');
+await page.keyboard.press('Control+Enter');
 await page.waitForTimeout(1500);
-await scrollDiffTo(PARAGRAPH_4);
-await checkAligned('unified: diff scroll moves the pane');
-await page.screenshot({path: `${shots}/4-unified.png`});
-
-// Side-by-side with line wrapping: the table fills the space next to a pane
-// of the maximum width.
-await rest('PUT', '/accounts/self/preferences', {diff_view: 'SIDE_BY_SIDE'});
-await rest('PUT', '/accounts/self/preferences.diff', {line_wrapping: true});
-await page.reload();
-await pane.locator('h1').waitFor();
-await frames();
-state = await paneState();
+let drafts = (await rest('GET', `/changes/${id}/drafts`))['doc.adoc'] ?? [];
 check(
-  'line wrapping: pane takes the maximum width',
-  Math.abs(state.width - 800) < 5,
-  `width=${state.width}`
+  'AsciiDoc: the Comment button saves a draft on the block line',
+  drafts.length === 1 && drafts[0].line === lineOf('Text of section 4') && drafts[0].patch_set === 3,
+  JSON.stringify(drafts.map(d => [d.line, d.patch_set, d.message]))
 );
-check('line wrapping: diff fits next to the pane', await diffFits());
-await page.screenshot({path: `${shots}/5-line-wrapping.png`});
-await rest('PUT', '/accounts/self/preferences.diff', {line_wrapping: false});
-await rest('PUT', '/accounts/self/preferences', {diff_view: 'UNIFIED_DIFF'});
+check('AsciiDoc: the draft shows in its block', (await s4.locator('gr-comment-thread').count()) === 1);
+await page.screenshot({path: `${shots}/3-asciidoc-comment.png`});
 
-// Collapsed common lines: patchset 2 against patchset 3.
-await page.goto(`${url}/c/test/+/${id}/2..3/doc.md`);
-await pane.locator('h1').waitFor();
-await frames();
-// After the diff loads, Gerrit moves the diff cursor to the first change and
-// scrolls to it. Let it finish before the test scrolls.
+// The key "c" on a block makes one draft, on that block.
+const s6 = viewer.locator('.diff-cell.right', {hasText: 'Text of section 6'});
+await s6.scrollIntoViewIfNeeded();
+await s6.hover();
+await page.keyboard.press('c');
+await s6.locator('gr-comment-thread').waitFor();
+await page.waitForTimeout(500);
+await page.keyboard.type('Comment with the key');
+await page.keyboard.press('Control+Enter');
 await page.waitForTimeout(1500);
-check('changed line is shown', (await rowTop(CHANGED_LINE)) !== undefined);
-await scrollDiffTo(CHANGED_LINE);
-await checkAligned('diff scroll moves the pane with collapsed lines');
-const addedBlocks = await pane.evaluate(p =>
-  [...p.shadowRoot.querySelectorAll('[data-added]')].map(e => e.dataset.lineStart)
-);
+drafts = (await rest('GET', `/changes/${id}/drafts`))['doc.adoc'] ?? [];
 check(
-  'changed paragraphs are green, and only they',
-  addedBlocks.join() === '65,233,401',
-  `added=${addedBlocks.join()}`
+  'AsciiDoc: the key "c" makes one draft on the block line',
+  drafts.length === 2 && drafts.some(d => d.line === lineOf('Text of section 6')),
+  JSON.stringify(drafts.map(d => d.line))
 );
-await page.screenshot({path: `${shots}/6-collapsed.png`});
 
-// A click on a diff row aligns the pane with that row, and the reference
-// line stays at that height. Line 238 is in the hunk of line 233. With it at the
-// top, the hunk of the changed line shows below it in the diff, but not in
-// the pane.
-await scrollDiffTo(238);
-await frames();
-const anchor = (await rowTop(CHANGED_LINE)) - (await paneState()).top;
-state = await paneState(anchor);
+// --- Navigation in the diff view keeps the rich diff mode, and Gerrit
+// shows its own rich diff for Markdown, with the diagram.
+await page.keyboard.press(']');
+await page.waitForURL(/doc\.md$/);
+await nativeViewer.waitFor();
+check('navigation: Gerrit shows the rich diff of doc.md', await nativeViewer.isVisible());
+check('navigation: the plugin button hides on doc.md', (await toggle.count()) === 0);
+await nativeViewer.locator('code.language-mermaid').nth(1).scrollIntoViewIfNeeded();
+const nativeDiagrams = nativeViewer.locator('.rd-diagram iframe');
+await nativeDiagrams.nth(1).waitFor();
+await nativeDiagrams.nth(1).contentFrame().locator('svg').waitFor();
 check(
-  'before the click, the pane does not show the clicked line',
-  !(state.start <= CHANGED_LINE && CHANGED_LINE < state.end),
-  `anchor=${anchor} pane block=${state.start}-${state.end}`
+  'Markdown: Mermaid renders in the rich diff of Gerrit',
+  /v2/.test(await nativeDiagrams.nth(1).contentFrame().locator('svg').textContent())
 );
-await page
-  .locator('tr.diff-row', {has: page.locator(`td.lineNum.right[data-value="${CHANGED_LINE}"]`)})
-  .locator('td.content')
-  .first()
-  .click();
-await checkAligned('click on a diff row aligns the pane with it', anchor);
-await page.evaluate(() => window.scrollBy(0, -100));
-await checkAligned('diff scroll keeps the reference line at the row height', anchor);
-await scrollPane(100);
-await checkAligned('pane scroll keeps the reference line at the row height', anchor);
-await page.screenshot({path: `${shots}/6-collapsed-click.png`});
-
-// AsciiDoc: patchset 5 adds doc.adoc.
-await page.goto(`${url}/c/test/+/${id}/5/doc.adoc`);
-await pane.locator('h1').waitFor();
-check('AsciiDoc: pane renders the file', (await pane.locator('h1').textContent()) === 'AsciiDoc test');
-await pane.frameLocator('iframe.mermaid-diagram').locator('svg').waitFor();
-check('AsciiDoc: Mermaid diagram renders', await pane.locator('iframe.mermaid-diagram').isVisible());
-await page.waitForTimeout(1500);
-await scrollDiffTo(PARAGRAPH_4);
-await checkAligned('AsciiDoc: diff scroll moves the pane');
-await scrollPane(400);
-await checkAligned('AsciiDoc: pane scroll moves the diff');
-await page.screenshot({path: `${shots}/7-asciidoc.png`});
-
-// A file that is not Markdown: no button, and the pane takes no space.
-await page.goto(`${url}/c/test/+/${id}/4/main.c`);
+await page.screenshot({path: `${shots}/4-markdown-mermaid.png`});
+// Patchset 3 against its parent has the 3 files. A reload ends the rich
+// diff mode: switch it on again with the button of Gerrit.
+await page.goto(`${url}/c/test/+/${id}/3/doc.md`);
+await nativeToggle.click();
+await nativeViewer.waitFor();
+await page.keyboard.press(']');
+await page.waitForURL(/main\.c$/);
 await page.locator('gr-diff').waitFor();
 await page.waitForTimeout(1000);
-check('trigger hides on another file', (await trigger.count()) === 0);
-state = await paneState();
-check('pane takes no space on another file', state.width < 5, `width=${state.width}`);
+check('navigation: no button on main.c', (await toggle.count()) === 0);
+check('navigation: the diff of main.c shows', !(await hostHidden()));
+check('navigation: no AsciiDoc viewer on main.c', (await viewer.count()) === 0);
+await page.keyboard.press('[');
+await page.waitForURL(/doc\.md$/);
+await page.keyboard.press('[');
+await page.waitForURL(/doc\.adoc$/);
+await viewer.locator('.diff-cell').first().waitFor();
+check('navigation: doc.adoc comes back in the rich diff', await hostHidden());
+await toggle.click();
+await page.waitForTimeout(500);
+check('Source diff shows the diff again', !(await hostHidden()) && (await viewer.count()) === 0);
+check('Source diff: the button switches back', (await toggle.textContent()).includes('Rich diff'));
 
-// No request leaves the pane, also from a Mermaid label or image shape.
-// Chromium reports a request that the frame CSP blocks as failed with the
-// reason "csp": it does not reach the network.
+// --- The change page: the rich diff of Gerrit in the file list shows the
+// diagram too.
+await page.goto(`${url}/c/test/+/${id}/2..3`);
+const mdRow = page.locator('gr-file-list .file-row', {hasText: 'doc.md'});
+await mdRow.waitFor();
+await mdRow.hover();
+await mdRow.locator('gr-button.toggleRichMarkdown').click();
+const listViewer = page.locator('gr-file-list gr-diff-markdown-viewer');
+await listViewer.locator('.diff-cell').first().waitFor();
+await listViewer.locator('code.language-mermaid').first().scrollIntoViewIfNeeded();
+const listDiagram = listViewer.locator('.rd-diagram iframe').first();
+await listDiagram.contentFrame().locator('svg').waitFor();
+check(
+  'change page: Mermaid renders in the rich diff of the file list',
+  /Diagram v1/.test(await listDiagram.contentFrame().locator('svg').textContent())
+);
+await page.screenshot({path: `${shots}/5-change-page.png`});
+
+// --- Unified view.
+await rest('PUT', '/accounts/self/preferences', {diff_view: 'UNIFIED_DIFF'});
+await openRich('2..3/doc.adoc');
+const unified = await viewer.evaluate(v => ({
+  added: v.shadowRoot.querySelectorAll('.unified-block.added').length,
+  deleted: v.shadowRoot.querySelectorAll('.unified-block.deleted').length,
+  grid: v.shadowRoot.querySelectorAll('.diff-grid').length,
+}));
+check('unified: the rows are blocks in one column', unified.grid === 0 && unified.added > 0 && unified.deleted > 0, JSON.stringify(unified));
+await page.screenshot({path: `${shots}/6-asciidoc-unified.png`});
+await rest('PUT', '/accounts/self/preferences', {diff_view: 'SIDE_BY_SIDE'});
+
+// --- A new file: all blocks are added.
+await openRich('2/doc.adoc');
+const statuses = await viewer.evaluate(v => ({
+  right: v.shadowRoot.querySelectorAll('.diff-cell.right.added').length,
+  other: v.shadowRoot.querySelectorAll('.diff-cell.right:not(.added)').length,
+}));
+check('new file: each block is added', statuses.right > 0 && statuses.other === 0, JSON.stringify(statuses));
+
+// --- Files that try to send requests. No request leaves the page, also
+// from a Mermaid label or image shape.
 const evilRequests = [];
 const isEvil = r => r.url().includes('evil.example');
 page.on('requestfinished', r => isEvil(r) && evilRequests.push(r.url()));
 page.on('requestfailed', r => isEvil(r) && r.failure()?.errorText !== 'csp' && evilRequests.push(r.url()));
 const mermaidLoads = [];
 page.on('request', r => r.url().endsWith('/mermaid.min.js') && mermaidLoads.push(r.url()));
-await page.goto(`${url}/c/test/+/${id}/6/evil.md`);
-await pane.locator('iframe.mermaid-diagram').first().contentFrame().locator('svg').waitFor();
-await page.waitForTimeout(2000);
-check('evil.md: diagram renders', await pane.locator('iframe.mermaid-diagram').first().isVisible());
-// A click on a node with a link, or on an image map, must not load a page.
-// A diagram that Mermaid cannot render has no frame, so find the frame by
-// its content. The frame takes no pointer events: force the click.
-const diagrams = pane.locator('iframe.mermaid-diagram');
-async function clickInDiagram(selector) {
-  for (let i = 0; i < (await diagrams.count()); i++) {
-    const target = diagrams.nth(i).contentFrame().locator(selector);
+
+async function clickInDiagram(frames, selector) {
+  for (let i = 0; i < (await frames.count()); i++) {
+    const target = frames.nth(i).contentFrame().locator(selector);
     if (await target.count()) {
-      await diagrams.nth(i).scrollIntoViewIfNeeded();
+      await frames.nth(i).scrollIntoViewIfNeeded();
       await target.click({force: true});
       return true;
     }
   }
   return false;
 }
-check('evil.md: the diagram with a link renders', await clickInDiagram('text=Click me'));
-check('evil.md: the diagram with an image map renders', await clickInDiagram('img[usemap]'));
+
+// Renders all diagrams: each loads when it comes near the window.
+async function scrollThrough() {
+  for (let y = 0; y < 6000; y += 600) {
+    await page.evaluate(top => window.scrollTo(0, top), y);
+    await page.waitForTimeout(200);
+  }
+}
+
+await openRich('4/evil.adoc');
+await scrollThrough();
+const evilFrames = viewer.locator('.rd-diagram iframe');
+await evilFrames.first().contentFrame().locator('svg').waitFor();
+await page.waitForTimeout(2000);
+check('evil.adoc: the diagram with a link renders', await clickInDiagram(evilFrames, 'text=Click me'));
+check('evil.adoc: the diagram with an image map renders', await clickInDiagram(evilFrames, 'img[usemap]'));
+const fake = await viewer.evaluate(v =>
+  [...v.shadowRoot.querySelectorAll('.cell-content .diff-cell, .cell-content [data-side]')].length
+);
+check('evil.adoc: passthrough HTML cannot fake a diff cell', fake === 0, `fake=${fake}`);
+check('evil.adoc: Mermaid loads once for all diagrams', mermaidLoads.length === 1, `loads=${mermaidLoads.length}`);
+mermaidLoads.length = 0;
+await page.screenshot({path: `${shots}/7-evil-adoc.png`});
+
+await page.goto(`${url}/c/test/+/${id}/4/evil.md`);
+await nativeViewer.waitFor({timeout: 5000}).catch(async () => {
+  await nativeToggle.click();
+  await nativeViewer.waitFor();
+});
+await scrollThrough();
+const evilMdFrames = nativeViewer.locator('.rd-diagram iframe');
+await evilMdFrames.first().contentFrame().locator('svg').waitFor();
+await page.waitForTimeout(2000);
+check('evil.md: the diagram with a link renders', await clickInDiagram(evilMdFrames, 'text=Click me'));
 await page.waitForTimeout(1000);
 check('evil.md: Mermaid loads once for all diagrams', mermaidLoads.length === 1, `loads=${mermaidLoads.length}`);
-check('evil.md: no request to the URLs in the file', evilRequests.length === 0, evilRequests.join(' '));
-await page.screenshot({path: `${shots}/8-evil.png`});
+check('evil: no request to the URLs in the files', evilRequests.length === 0, evilRequests.join(' '));
+await page.screenshot({path: `${shots}/8-evil-md.png`});
 
-// A deleted file has no content in the patchset. The pane shows a message,
-// and Gerrit shows no error dialog.
-await page.goto(`${url}/c/test/+/${id}/6..7/evil.md`);
-await pane.locator('.message').filter({hasNotText: 'Loading'}).waitFor();
-check(
-  'deleted file: pane shows a message',
-  (await pane.locator('.message').textContent()) === 'The file does not exist in this patchset.'
-);
-const shortPane = await pane.evaluate(p => ({
-  grip: p.shadowRoot.querySelector('.grip').getBoundingClientRect().height,
-  pane: p.closest('.sidebarContents').clientHeight,
+// --- A deleted file: each block is deleted, and Gerrit shows no error.
+await openRich('4..5/evil.adoc');
+const deleted = await viewer.evaluate(v => ({
+  left: v.shadowRoot.querySelectorAll('.diff-cell.left.deleted').length,
+  right: v.shadowRoot.querySelectorAll('.diff-cell.right:not(.empty)').length,
 }));
+check('deleted file: each block is deleted', deleted.left > 0 && deleted.right === 0, JSON.stringify(deleted));
+check('deleted file: no error dialog', !(await page.locator('dialog#errorModal').evaluate(d => d.open)));
+
+// --- The sidebar of the old plugin version closes.
+await rest('PUT', '/accounts/self/preferences', {diff_page_sidebar: 'plugin-renderer-diff'});
+await page.goto(`${url}/c/test/+/${id}/3/doc.adoc`);
+await toggle.waitFor();
+await page.waitForTimeout(1500);
+const prefs = await rest('GET', '/accounts/self/preferences');
+check('the old sidebar closes', prefs.diff_page_sidebar === 'NONE', prefs.diff_page_sidebar);
 check(
-  'deleted file: grip covers the left edge of the pane',
-  shortPane.grip >= shortPane.pane - 1,
-  `grip=${shortPane.grip} pane=${shortPane.pane}`
+  'the old sidebar takes no space',
+  (await page.locator('gr-diff-view .sidebarContents').count()) === 0
 );
-await page.waitForTimeout(1000);
-check(
-  'deleted file: no error dialog',
-  !(await page.locator('dialog#errorModal').evaluate(d => d.open))
-);
-await page.screenshot({path: `${shots}/9-deleted.png`});
 
-// In-view navigation: Gerrit keeps the diff view and changes its path.
-// Files of patchset 5: doc.adoc, doc.md, main.c.
-await page.goto(`${url}/c/test/+/${id}/5/doc.md`);
-await pane.locator('h1').waitFor();
-await page.waitForTimeout(1000);
-await page.keyboard.press(']');
-await page.waitForURL(/main\.c$/);
-await page.waitForTimeout(1000);
-check('navigation: trigger hides on main.c', (await trigger.count()) === 0);
-await page.keyboard.press('[');
-await page.waitForURL(/doc\.md$/);
-await trigger.waitFor();
-check('navigation: trigger shows on doc.md', (await trigger.textContent()).includes('Hide rendered'));
-await pane.locator('h1').waitFor();
-check('navigation: pane renders doc.md', (await pane.locator('h1').textContent()) === 'Test document');
-
-// The grip on the left edge of the pane resizes it. The browser keeps the
-// width, and a double-click on the grip goes back to the automatic width.
-const autoWidth = (await paneState()).width;
-const grip = await pane.evaluate(p => {
-  const g = p.shadowRoot.querySelector('.grip').getBoundingClientRect();
-  const s = p.closest('.sidebarContents');
-  return {x: g.x + g.width / 2, y: s.getBoundingClientRect().top + 100, height: g.height, pane: s.clientHeight};
-});
-check('grip covers the left edge of the pane', grip.height >= grip.pane - 1, `grip=${grip.height} pane=${grip.pane}`);
-await scrollDiffTo(PARAGRAPH_4);
-await page.mouse.move(grip.x, grip.y);
-await page.mouse.down();
-await page.mouse.move(grip.x - 150, grip.y, {steps: 5});
-await page.mouse.move(grip.x - 300, grip.y, {steps: 5});
-await page.mouse.up();
-state = await paneState();
-check('drag on the grip widens the pane', Math.abs(state.width - autoWidth - 300) < 3, `width=${state.width} auto=${autoWidth}`);
-await checkAligned('pane stays aligned after a resize');
-await page.screenshot({path: `${shots}/10-resized.png`});
-await page.reload();
-await pane.locator('h1').waitFor();
-await frames();
-state = await paneState();
-check('reload keeps the chosen width', Math.abs(state.width - autoWidth - 300) < 3, `width=${state.width}`);
-await page.mouse.dblclick(grip.x - 300, grip.y);
-await frames();
-state = await paneState();
-check('double-click on the grip restores the automatic width', Math.abs(state.width - autoWidth) < 3, `width=${state.width}`);
-await page.reload();
-await pane.locator('h1').waitFor();
-await frames();
-state = await paneState();
-check('reload keeps the automatic width', Math.abs(state.width - autoWidth) < 3, `width=${state.width}`);
-
-// Closing the pane gives the sidebar back to Gerrit.
-await trigger.click();
-await page.waitForTimeout(500);
-const leftover = await page.locator('gr-diff-view').evaluate(v => v.style.getPropertyValue('--sidebar-width'));
-check('closing the pane removes the width', leftover === '', `width=${leftover}`);
-
+check('no page error', pageErrors.length === 0, pageErrors.join(' | '));
 await browser.close();
 console.log(failures ? `${failures} check(s) failed` : 'all checks passed');
 process.exit(failures ? 1 : 0);

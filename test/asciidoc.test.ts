@@ -82,11 +82,6 @@ describe('renderAsciidoc', () => {
     expect(html).toContain('<pre>Under ifeval</pre>');
   });
 
-  test('removes the mark of added blocks from passthrough HTML', async () => {
-    const html = await renderAsciidoc('pass:[<span data-added>x</span>]\n');
-    expect(html).not.toContain('data-added');
-  });
-
   test('keeps the other classes of a block', async () => {
     const html = await renderAsciidoc('NOTE: text\n');
     expect(html).toContain('class="admonitionblock note" data-line-start="1"');

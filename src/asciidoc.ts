@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import {load, type AbstractBlock} from '@asciidoctor/core';
-import {isLoadableImage, isWebUrl} from './render';
+import {isLoadableImage, isWebUrl} from './util';
 
 function isDescendant(node: AbstractBlock, ancestor: AbstractBlock): boolean {
   for (let p = node.getParent(); p; p = p.getParent()) {
@@ -136,11 +136,10 @@ const PURIFY_CONFIG = {
     'style', 'form', 'input', 'button', 'select', 'textarea', 'option',
     'video', 'audio', 'source', 'track', 'picture',
   ],
-  // The line attributes and the mark of added blocks come from the plugin
-  // only (see setLines and markAdded).
+  // The line attributes come from the plugin only (see setLines).
   FORBID_ATTR: [
     'style', 'srcset', 'poster', 'background',
-    'data-line-start', 'data-line-end', 'data-added',
+    'data-line-start', 'data-line-end',
   ],
 };
 
